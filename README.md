@@ -1,0 +1,98 @@
+---
+title: Class Quality Assessor
+emoji: ♟️
+colorFrom: indigo
+colorTo: green
+sdk: docker
+app_port: 7860
+pinned: false
+---
+
+# Class Quality Assessor
+
+Rates a recorded 8x8 online chess class as **Poor / Average / Good / Excellent** and
+explains the rating with timestamped, verifiable observations (with video thumbnails).
+
+## How it works
+
+```
+recording (+ optional Zoom .vtt)
+ ├─ local (no AI): duration, dead-air detection, speaker/turn metrics from the VTT
+ ├─ AI judge (pluggable):
+ │    Gemini  – watches a 360p/1fps copy of the video + audio natively   (default)
+ │    Groq    – Whisper ASR + vision model on sampled frames + text judge (fallback)
+ │    → 1–5 score per rubric criterion, each with timestamped evidence (validated JSON)
+ └─ deterministic scoring: weighted score → label, plus hard caps for setup defects
+```
+
+The rubric (`classq/rubric.py`) is derived from the organiser's reviewer notes:
+opening & rapport, individual engagement, energy & warmth, teaching clarity, closure &
+homework, and visual/AV setup (8x8 branded background, tutor face visible, camera on,
+lighting). The model only scores criteria; **the label is computed in code**
+(`classq/scoring.py`), so it is auditable and stable.
+
+## Run locally
+
+Requires Python 3.11+. ffmpeg is bundled via `imageio-ffmpeg`.
+
+```bash
+python -m venv .venv
+.venv/Scripts/activate            # Windows; use `source .venv/bin/activate` elsewhere
+pip install -r requirements-dev.txt
+cp .env.example .env              # add GEMINI_API_KEY and/or GROQ_API_KEY
+streamlit run app.py
+```
+
+Free keys: Google AI Studio (Gemini) and console.groq.com (Groq).
+
+### Evaluate on the labelled samples
+
+```bash
+python -m scripts.evaluate "/path/to/class recordings" --provider gemini
+python -m scripts.evaluate "/path/to/class recordings" --provider gemini --no-vtt
+python -m scripts.evaluate "/path/to/class recordings" --rescore   # retune thresholds on cache
+```
+
+Expects label subfolders (`excellent`, `good`, `average`, `weak`, `quality issue`);
+prints per-class results, exact / within-one-tier agreement and a confusion matrix.
+Results are cached in `eval_results/` (gitignored).
+
+### Tests
+
+```bash
+pytest && ruff check .
+```
+
+## Deploy (Hugging Face Spaces)
+
+Create a **Docker** Space, push this repo, and add `GEMINI_API_KEY` (and optionally
+`GROQ_API_KEY`, `ACCESS_CODE`) as Space secrets. The front matter above configures it.
+
+## Configuration
+
+All settings are environment variables (see `classq/config.py`): `DEFAULT_PROVIDER`,
+`GEMINI_MODEL`, `GROQ_JUDGE_MODEL`, `GROQ_VISION_MODEL`, `GROQ_ASR_MODEL`,
+`TRANSCRIPT_CHAR_BUDGET`, `SILENCE_MIN_SEC`, `MAX_UPLOAD_MB`, `ACCESS_CODE`.
+
+## Data handling
+
+- Recordings are never committed (`.gitignore`) and never persisted by the app: each
+  request uses a temp dir deleted before the report renders.
+- Files uploaded to Gemini are deleted immediately after the assessment.
+- **Free-tier caveat:** Google's free Gemini API tier may use inputs to improve its
+  products. Confirm with the organiser that this is acceptable for recordings of
+  children, or use a paid / no-retention tier.
+
+## Project layout
+
+| Path | Responsibility |
+|---|---|
+| `app.py` | Streamlit UI (thin) |
+| `classq/pipeline.py` | Orchestration |
+| `classq/rubric.py` | Criteria, weights, calibration anchors, prompts |
+| `classq/scoring.py` | Score → label, setup caps |
+| `classq/providers/` | `gemini_judge.py`, `groq_judge.py`, shared contract in `base.py` |
+| `classq/media.py` | ffmpeg: compression, silence detection, frames |
+| `classq/transcript.py` | VTT parsing, engagement metrics, budgeted rendering |
+| `classq/fetch.py` | Link download (Drive support, size cap, SSRF guard) |
+| `scripts/evaluate.py` | Agreement against labelled samples |

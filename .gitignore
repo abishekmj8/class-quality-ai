@@ -1,0 +1,17 @@
+# Recordings and anything derived from them are confidential (children are identifiable).
+*.mp4
+*.mov
+*.mkv
+*.webm
+*.mp3
+*.vtt
+*.pdf
+eval_results/
+data/
+
+.env
+.venv/
+__pycache__/
+.pytest_cache/
+.ruff_cache/
+*.log

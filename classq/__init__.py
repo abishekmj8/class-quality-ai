@@ -1,0 +1,1 @@
+"""Class recording quality assessment."""

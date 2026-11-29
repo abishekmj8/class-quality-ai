@@ -1,0 +1,6 @@
+[server]
+# MB. Sample recordings reach ~340 MB.
+maxUploadSize = 1024
+
+[browser]
+gatherUsageStats = false
