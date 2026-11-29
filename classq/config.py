@@ -61,6 +61,29 @@ class Settings(BaseSettings):
         return providers
 
 
+def with_user_keys(
+    settings: Settings, *, gemini_api_key: str, groq_api_key: str, allow_server_keys: bool
+) -> Settings:
+    """Overlay keys a visitor typed into the UI on top of the server configuration.
+
+    A visitor's own key always wins for its provider. Server keys are kept only when
+    `allow_server_keys` is true (no access code, or the code was entered), so a visitor
+    who bypasses the access code with their own key can never spend the owner's quota.
+    """
+
+    def pick(user_key: str, server_key: SecretStr | None) -> SecretStr | None:
+        if stripped := user_key.strip():
+            return SecretStr(stripped)
+        return server_key if allow_server_keys else None
+
+    return settings.model_copy(
+        update={
+            "gemini_api_key": pick(gemini_api_key, settings.gemini_api_key),
+            "groq_api_key": pick(groq_api_key, settings.groq_api_key),
+        }
+    )
+
+
 @lru_cache(maxsize=1)
 def get_settings() -> Settings:
     return Settings()

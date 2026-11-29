@@ -17,7 +17,7 @@ import streamlit as st
 from streamlit.runtime.uploaded_file_manager import UploadedFile
 
 from classq import media
-from classq.config import ProviderName, Settings, get_settings
+from classq.config import ProviderName, Settings, get_settings, with_user_keys
 from classq.fetch import FetchError, download
 from classq.pipeline import assess_recording, default_audio_analyser
 from classq.providers import build_judge
@@ -46,11 +46,46 @@ class Report:
     source_name: str
 
 
-def _check_access(settings: Settings) -> bool:
+@dataclass(frozen=True, slots=True)
+class UserKeys:
+    gemini: str
+    groq: str
+
+    @property
+    def any(self) -> bool:
+        return bool(self.gemini.strip() or self.groq.strip())
+
+
+def _user_key_inputs() -> UserKeys:
+    # Keys live only in this browser session's widget state: never logged, stored or
+    # sent anywhere except the chosen provider's API.
+    with st.sidebar:
+        st.subheader("Your own API key (optional)")
+        st.caption(
+            "Use your own free key instead of the app's. Kept only for this browser "
+            "session and never stored or logged."
+        )
+        gemini = st.text_input(
+            "Gemini API key",
+            type="password",
+            help="Free at https://aistudio.google.com/apikey",
+        )
+        groq = st.text_input(
+            "Groq API key",
+            type="password",
+            help="Free at https://console.groq.com/keys",
+        )
+    return UserKeys(gemini=gemini, groq=groq)
+
+
+def _check_access(settings: Settings, *, prompt: bool) -> bool:
+    """True when the visitor may use the server's own API keys."""
     if settings.access_code is None:
         return True
     if st.session_state.get("access_ok"):
         return True
+    if not prompt:
+        return False
     code = st.text_input("Access code", type="password")
     if code and hmac.compare_digest(code, settings.access_code.get_secret_value()):
         st.session_state["access_ok"] = True
@@ -212,13 +247,33 @@ def main() -> None:
         "with timestamped evidence. Recordings are processed in memory and deleted after "
         "the assessment."
     )
-    settings = get_settings()
-    if not _check_access(settings):
+    base_settings = get_settings()
+    user_keys = _user_key_inputs()
+    # A visitor bringing their own key doesn't need the access code: it only guards
+    # the server's keys, which with_user_keys withholds from them.
+    server_access = _check_access(base_settings, prompt=not user_keys.any)
+    if not server_access and not user_keys.any:
+        st.info("No access code? Add your own Gemini or Groq API key in the sidebar.")
         return
+    settings = with_user_keys(
+        base_settings,
+        gemini_api_key=user_keys.gemini,
+        groq_api_key=user_keys.groq,
+        allow_server_keys=server_access,
+    )
     providers = settings.available_providers()
     if not providers:
-        st.error("No AI provider is configured. Set GEMINI_API_KEY or GROQ_API_KEY.")
+        st.error("No AI provider is configured. Add your own API key in the sidebar.")
         return
+    if user_keys.any:
+        st.caption(
+            "Using the API key you provided for: "
+            + ", ".join(
+                name
+                for name, key in (("gemini", user_keys.gemini), ("groq", user_keys.groq))
+                if key.strip()
+            )
+        )
 
     with st.form("input"):
         upload_tab, link_tab = st.tabs(["Upload recording", "Link"])
