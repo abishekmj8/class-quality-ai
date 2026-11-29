@@ -35,7 +35,7 @@ def normalise_link(url: str) -> str:
     return url.strip()
 
 
-def _assert_public_host(url: str) -> None:
+def assert_public_host(url: str) -> None:
     """Block SSRF into the host's private network (cloud metadata, localhost, LAN)."""
     parsed = urlparse(url)
     if parsed.scheme not in {"http", "https"} or not parsed.hostname:
@@ -52,12 +52,12 @@ def _assert_public_host(url: str) -> None:
 
 def download(url: str, dest: Path, *, max_bytes: int) -> Path:
     direct = normalise_link(url)
-    _assert_public_host(direct)
+    assert_public_host(direct)
     timeout = httpx.Timeout(_READ_TIMEOUT_S, connect=_CONNECT_TIMEOUT_S)
     # Redirects are followed for Drive/CDN links; the final host is re-checked below.
     try:
         with httpx.stream("GET", direct, follow_redirects=True, timeout=timeout) as response:
-            _assert_public_host(str(response.url))
+            assert_public_host(str(response.url))
             response.raise_for_status()
             content_type = response.headers.get("content-type", "")
             if content_type.startswith("text/html"):

@@ -1,25 +1,25 @@
-"""Groq fallback judge: Whisper ASR + sampled-frame vision + text judge.
+"""Judge for providers without native video: speech-to-text + sampled frames + text judge.
 
-Groq has no native video input, so the pipeline is decomposed: speech is transcribed
-(unless a Zoom VTT was supplied), a handful of frames are inspected by a vision model and
-aggregated deterministically, then a text model scores the rubric.
+The pipeline is decomposed: speech is transcribed (unless a Zoom VTT was supplied), a
+handful of frames are inspected by a vision model and aggregated deterministically,
+then a text model scores the rubric. The vendor-specific part is a `ChatBackend`
+(OpenAI-compatible APIs, Anthropic), so every such provider shares this logic.
 """
 
 from __future__ import annotations
 
-import base64
 import json
 import logging
 import re
 from collections import Counter
 from collections.abc import Sequence
-from typing import Literal
+from dataclasses import dataclass
+from typing import Literal, Protocol, TypeVar
 
-import groq
-from pydantic import BaseModel, ValidationError
+from pydantic import BaseModel
 
 from classq import media
-from classq.providers.base import JudgeRequest, ProviderError, ProviderRateLimited
+from classq.providers.base import JudgeRequest, ProviderError
 from classq.rubric import FRAME_PROMPT, SYSTEM_PROMPT, build_text_judge_prompt
 from classq.schemas import (
     JudgeOutput,
@@ -30,11 +30,10 @@ from classq.schemas import (
 )
 from classq.transcript import UNKNOWN_SPEAKER, Cue, render_transcript
 
-# Groq free tier rejects audio uploads above 25 MB (verify current limit).
-MAX_AUDIO_BYTES = 25 * 1024 * 1024
-_MAX_JUDGE_ATTEMPTS = 2
-
 logger = logging.getLogger(__name__)
+
+# OpenAI and Groq reject transcription uploads above 25 MB (verify current limits).
+MAX_AUDIO_BYTES = 25 * 1024 * 1024
 
 # Aggregation thresholds for frame-level observations.
 FACE_MOSTLY_SHARE = 0.7
@@ -50,14 +49,46 @@ _AV_COMPLAINT_RE = re.compile(
     re.IGNORECASE,
 )
 
+T = TypeVar("T", bound=BaseModel)
 
-class _AsrSegment(BaseModel):
+
+class InvalidModelOutput(ProviderError):
+    """The model kept returning output that fails schema validation."""
+
+
+@dataclass(frozen=True, slots=True)
+class TextPart:
+    text: str
+
+
+@dataclass(frozen=True, slots=True)
+class ImagePart:
+    jpeg: bytes
+
+
+Part = TextPart | ImagePart
+
+
+class AsrSegment(BaseModel):
     start: float
     end: float
     text: str
 
 
-class _FrameReport(BaseModel):
+class ChatBackend(Protocol):
+    """Vendor adapter. Implementations translate SDK errors into ProviderError."""
+
+    label: str
+    can_transcribe: bool
+
+    def transcribe(self, audio: bytes, filename: str) -> list[AsrSegment]: ...
+
+    def structured(
+        self, *, model: str, system: str | None, parts: Sequence[Part], output: type[T]
+    ) -> T: ...
+
+
+class FrameReport(BaseModel):
     index: int
     tutor_tile_visible: bool
     tutor_camera_on: bool
@@ -67,72 +98,57 @@ class _FrameReport(BaseModel):
     note: str = ""
 
 
-class _FrameBatch(BaseModel):
-    frames: list[_FrameReport]
+class FrameBatch(BaseModel):
+    frames: list[FrameReport]
 
 
-class GroqJudge:
-    name = "groq"
-
+class FramesJudge:
     def __init__(
         self,
         *,
-        api_key: str,
-        asr_model: str,
-        vision_model: str,
+        name: str,
+        backend: ChatBackend,
         judge_model: str,
+        vision_model: str,
         frames: int,
         images_per_request: int,
-        timeout_s: float,
         transcript_char_budget: int,
     ) -> None:
+        self.name = name
         self.model = judge_model
-        self._asr_model = asr_model
+        self._backend = backend
         self._vision_model = vision_model
         self._frames = frames
         self._images_per_request = images_per_request
         self._transcript_budget = transcript_char_budget
-        self._client = groq.Groq(api_key=api_key, timeout=timeout_s, max_retries=1)
 
     def assess(self, request: JudgeRequest) -> VideoJudgeOutput:
-        try:
-            cues = list(request.cues) if request.cues else self._transcribe(request)
-            request.progress("Inspecting sampled video frames…")
-            visual = self._assess_visual(request, cues)
-            request.progress("Scoring the class against the rubric…")
-            judged = self._judge(request, cues, visual)
-        except groq.RateLimitError as exc:
-            raise ProviderRateLimited(
-                "Groq free-tier quota reached. Wait a minute and retry, or switch provider."
-            ) from exc
-        except groq.APIError as exc:
-            raise ProviderError(f"Groq error: {exc.message}") from exc
+        cues = list(request.cues) if request.cues else self._transcribe(request)
+        request.progress("Inspecting sampled video frames…")
+        visual = self._assess_visual(request, cues)
+        request.progress("Scoring the class against the rubric…")
+        judged = self._judge(request, cues, visual)
         return VideoJudgeOutput(**judged.model_dump(), visual_setup=visual)
 
     # --- speech -----------------------------------------------------------------------
 
     def _transcribe(self, request: JudgeRequest) -> list[Cue]:
+        if not self._backend.can_transcribe:
+            raise ProviderError(
+                f"{self._backend.label} has no speech-to-text here; upload the Zoom .vtt "
+                "transcript alongside the video, or pick a provider that transcribes."
+            )
         request.progress("Extracting speech audio…")
         audio = media.extract_speech_audio(request.video_path, request.workdir / "speech.mp3")
         data = audio.read_bytes()
         if len(data) > MAX_AUDIO_BYTES:
             raise ProviderError(
-                "Recording audio is too long for Groq's free-tier transcription limit; "
+                "Recording audio is too long for the transcription upload limit; "
                 "upload the Zoom .vtt transcript alongside the video instead."
             )
-        request.progress("Transcribing speech with Whisper…")
-        result = self._client.audio.transcriptions.create(
-            file=("speech.mp3", data),
-            model=self._asr_model,
-            response_format="verbose_json",
-            temperature=0,
-        )
-        raw_segments = result.model_dump().get("segments") or []
-        try:
-            segments = [_AsrSegment.model_validate(s) for s in raw_segments]
-        except ValidationError as exc:
-            raise ProviderError("Unexpected transcription format from Groq.") from exc
-        # Whisper has no diarisation, so speakers are unknown in this path.
+        request.progress("Transcribing speech…")
+        segments = self._backend.transcribe(data, "speech.mp3")
+        # Whisper-style ASR has no diarisation, so speakers are unknown in this path.
         return [Cue(s.start, s.end, UNKNOWN_SPEAKER, s.text.strip()) for s in segments]
 
     # --- vision -----------------------------------------------------------------------
@@ -143,7 +159,7 @@ class GroqJudge:
         in_class_sec = max(0.0, request.facts.duration_sec - start)
         times = [start + t for t in media.evenly_spaced_times(in_class_sec, self._frames)]
         frames = [(t, media.extract_frame_jpeg(request.video_path, t)) for t in times]
-        reports: list[_FrameReport] = []
+        reports: list[FrameReport] = []
         for offset in range(0, len(frames), self._images_per_request):
             batch = frames[offset : offset + self._images_per_request]
             reports.extend(self._inspect_frames(batch, first_index=offset))
@@ -155,36 +171,21 @@ class GroqJudge:
 
     def _inspect_frames(
         self, batch: Sequence[tuple[float, bytes]], *, first_index: int
-    ) -> list[_FrameReport]:
-        content: list[dict[str, object]] = [{"type": "text", "text": FRAME_PROMPT}]
+    ) -> list[FrameReport]:
+        parts: list[Part] = [TextPart(FRAME_PROMPT)]
         for i, (at, jpeg) in enumerate(batch):
-            encoded = base64.b64encode(jpeg).decode("ascii")
-            content.append(
-                {
-                    "type": "text",
-                    "text": f"Frame index {first_index + i} at {seconds_to_timestamp(at)}",
-                }
-            )
-            content.append(
-                {"type": "image_url", "image_url": {"url": f"data:image/jpeg;base64,{encoded}"}}
-            )
-        response = self._client.chat.completions.create(
-            model=self._vision_model,
-            messages=[{"role": "user", "content": content}],  # type: ignore[list-item]
-            temperature=0,
-            response_format={"type": "json_object"},
-        )
+            parts.append(TextPart(f"Frame index {first_index + i} at {seconds_to_timestamp(at)}"))
+            parts.append(ImagePart(jpeg))
         try:
-            return _FrameBatch.model_validate_json(response.choices[0].message.content or "").frames
-        except ValidationError as exc:
-            logger.warning(
-                "Discarding unparseable frame batch at %d: %d errors",
-                first_index,
-                exc.error_count(),
+            result = self._backend.structured(
+                model=self._vision_model, system=None, parts=parts, output=FrameBatch
             )
+        except InvalidModelOutput:
+            logger.warning("Discarding unparseable frame batch at %d", first_index)
             # One bad batch should not sink the whole assessment; it just contributes
             # no visual evidence, which aggregate_visual reports as "unclear".
             return []
+        return result.frames
 
     # --- judge ------------------------------------------------------------------------
 
@@ -197,32 +198,15 @@ class GroqJudge:
             visual,
             json.dumps(JudgeOutput.model_json_schema()),
         )
-        messages: list[dict[str, str]] = [
-            {"role": "system", "content": SYSTEM_PROMPT},
-            {"role": "user", "content": prompt},
-        ]
-        last_error: ValidationError | None = None
-        for _ in range(_MAX_JUDGE_ATTEMPTS):
-            response = self._client.chat.completions.create(
-                model=self.model,
-                messages=messages,  # type: ignore[arg-type]
-                temperature=0,
-                response_format={"type": "json_object"},
-            )
-            raw = response.choices[0].message.content or ""
-            try:
-                return JudgeOutput.model_validate_json(raw)
-            except ValidationError as exc:
-                last_error = exc
-                messages = [
-                    *messages,
-                    {"role": "assistant", "content": raw},
-                    {
-                        "role": "user",
-                        "content": f"Invalid: {exc.errors()[:3]}. Return corrected JSON only.",
-                    },
-                ]
-        raise ProviderError(f"Groq did not return a valid assessment: {last_error}")
+        return self._backend.structured(
+            model=self.model, system=SYSTEM_PROMPT, parts=[TextPart(prompt)], output=JudgeOutput
+        )
+
+
+def extract_json(raw: str) -> str:
+    """Pull the JSON object out of a reply that may be wrapped in prose or code fences."""
+    start, end = raw.find("{"), raw.rfind("}")
+    return raw[start : end + 1] if 0 <= start < end else raw
 
 
 def count_av_complaints(cues: Sequence[Cue]) -> int:
@@ -230,7 +214,7 @@ def count_av_complaints(cues: Sequence[Cue]) -> int:
 
 
 def aggregate_visual(
-    reports: Sequence[_FrameReport], *, duration_sec: float, av_complaints: int
+    reports: Sequence[FrameReport], *, duration_sec: float, av_complaints: int
 ) -> VisualSetup:
     """Deterministically fold per-frame observations into a class-level setup verdict.
 

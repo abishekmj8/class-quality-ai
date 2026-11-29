@@ -14,8 +14,9 @@ import sys
 import tempfile
 import time
 from pathlib import Path
+from typing import get_args
 
-from classq.config import get_settings
+from classq.config import ProviderName, get_settings
 from classq.dataset import Sample, discover_samples
 from classq.pipeline import assess_recording, default_audio_analyser
 from classq.providers import build_judge
@@ -28,7 +29,7 @@ logger = logging.getLogger("evaluate")
 def _parse_args(argv: list[str]) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("root", type=Path, help="dataset root with label subfolders")
-    parser.add_argument("--provider", choices=["gemini", "groq"], default=None)
+    parser.add_argument("--provider", choices=list(get_args(ProviderName)), default=None)
     parser.add_argument(
         "--no-vtt", action="store_true", help="ignore transcripts (test-like input)"
     )

@@ -17,7 +17,14 @@ import streamlit as st
 from streamlit.runtime.uploaded_file_manager import UploadedFile
 
 from classq import media
-from classq.config import ProviderName, Settings, get_settings, with_user_keys
+from classq.config import (
+    PROVIDER_LABELS,
+    ProviderName,
+    Settings,
+    UserOverrides,
+    get_settings,
+    with_user_keys,
+)
 from classq.fetch import FetchError, download
 from classq.pipeline import assess_recording, default_audio_analyser
 from classq.providers import build_judge
@@ -46,36 +53,54 @@ class Report:
     source_name: str
 
 
-@dataclass(frozen=True, slots=True)
-class UserKeys:
-    gemini: str
-    groq: str
+# Where to get a key, and how each provider sees the class.
+KEY_HELP: dict[ProviderName, str] = {
+    "gemini": "Free at https://aistudio.google.com/apikey. Watches the video itself (recommended).",
+    "groq": "Free at https://console.groq.com/keys. Transcribes speech and samples frames.",
+    "openai": "Paid; https://platform.openai.com/api-keys. Transcribes speech and samples frames.",
+    "anthropic": "Paid; https://console.anthropic.com/settings/keys. Samples frames; "
+    "needs the Zoom .vtt transcript.",
+    "custom": "Any OpenAI-compatible API (Together, Mistral, OpenRouter...). Samples "
+    "frames; needs the Zoom .vtt transcript.",
+}
 
-    @property
-    def any(self) -> bool:
-        return bool(self.gemini.strip() or self.groq.strip())
+
+KEYED_PROVIDERS: tuple[ProviderName, ...] = ("gemini", "groq", "openai", "anthropic")
 
 
-def _user_key_inputs() -> UserKeys:
+def _user_overrides() -> UserOverrides:
     # Keys live only in this browser session's widget state: never logged, stored or
     # sent anywhere except the chosen provider's API.
+    keys: dict[ProviderName, str] = {}
     with st.sidebar:
         st.subheader("Your own API key (optional)")
         st.caption(
-            "Use your own free key instead of the app's. Kept only for this browser "
-            "session and never stored or logged."
+            "Use your own key instead of the app's. Kept only for this browser session "
+            "and never stored or logged."
         )
-        gemini = st.text_input(
-            "Gemini API key",
-            type="password",
-            help="Free at https://aistudio.google.com/apikey",
-        )
-        groq = st.text_input(
-            "Groq API key",
-            type="password",
-            help="Free at https://console.groq.com/keys",
-        )
-    return UserKeys(gemini=gemini, groq=groq)
+        for name in KEYED_PROVIDERS:
+            keys[name] = st.text_input(
+                f"{PROVIDER_LABELS[name]} API key",
+                type="password",
+                help=KEY_HELP[name],
+                key=f"key_{name}",
+            )
+        with st.expander("Custom OpenAI-compatible endpoint"):
+            st.caption(KEY_HELP["custom"])
+            base_url = st.text_input(
+                "Base URL", placeholder="https://api.together.xyz/v1", key="custom_url"
+            )
+            model = st.text_input(
+                "Model (must accept images)",
+                placeholder="meta-llama/Llama-4-Scout-17B-16E-Instruct",
+                key="custom_model",
+            )
+            keys["custom"] = st.text_input("API key", type="password", key="key_custom")
+    return UserOverrides(api_keys=keys, custom_base_url=base_url, custom_model=model)
+
+
+def _needs_transcript(provider: ProviderName, settings: Settings) -> bool:
+    return provider == "anthropic" or (provider == "custom" and not settings.custom_asr_model)
 
 
 def _check_access(settings: Settings, *, prompt: bool) -> bool:
@@ -248,31 +273,26 @@ def main() -> None:
         "the assessment."
     )
     base_settings = get_settings()
-    user_keys = _user_key_inputs()
+    overrides = _user_overrides()
+    own_keys = overrides.providers_with_keys
     # A visitor bringing their own key doesn't need the access code: it only guards
     # the server's keys, which with_user_keys withholds from them.
-    server_access = _check_access(base_settings, prompt=not user_keys.any)
-    if not server_access and not user_keys.any:
-        st.info("No access code? Add your own Gemini or Groq API key in the sidebar.")
+    server_access = _check_access(base_settings, prompt=not own_keys)
+    if not server_access and not own_keys:
+        st.info("No access code? Add your own API key in the sidebar.")
         return
-    settings = with_user_keys(
-        base_settings,
-        gemini_api_key=user_keys.gemini,
-        groq_api_key=user_keys.groq,
-        allow_server_keys=server_access,
-    )
+    settings = with_user_keys(base_settings, overrides, allow_server_keys=server_access)
     providers = settings.available_providers()
     if not providers:
-        st.error("No AI provider is configured. Add your own API key in the sidebar.")
+        st.error(
+            "No AI provider is ready. Add an API key in the sidebar (a custom endpoint "
+            "also needs its base URL and model)."
+        )
         return
-    if user_keys.any:
+    if own_keys:
         st.caption(
             "Using the API key you provided for: "
-            + ", ".join(
-                name
-                for name, key in (("gemini", user_keys.gemini), ("groq", user_keys.groq))
-                if key.strip()
-            )
+            + ", ".join(PROVIDER_LABELS[name] for name in own_keys)
         )
 
     with st.form("input"):
@@ -294,13 +314,20 @@ def main() -> None:
             providers,
             index=default_index,
             horizontal=True,
-            help="Gemini watches the video natively; Groq transcribes and samples frames.",
+            format_func=PROVIDER_LABELS.__getitem__,
+            help="Gemini watches the video itself. The others read the transcript and "
+            "inspect sampled frames; Anthropic and custom endpoints need the .vtt.",
         )
         submitted = st.form_submit_button("Assess class", type="primary")
 
     if submitted:
         if upload is None and not link.strip():
             st.warning("Upload a recording or paste a link.")
+        elif vtt is None and _needs_transcript(provider, settings):
+            st.warning(
+                f"{PROVIDER_LABELS[provider]} can't transcribe speech here; upload the "
+                "Zoom .vtt transcript too, or pick another provider."
+            )
         else:
             st.session_state["report"] = _run(settings, provider, upload, link, vtt)
 

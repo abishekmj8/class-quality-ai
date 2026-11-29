@@ -5,10 +5,10 @@ explains the rating with timestamped, verifiable observations (with video thumbn
 
 **Live app:** https://class-quality-ai-gsmi5fqfgso9taipwbf6py.streamlit.app/
 (protected by an access code, shared with the submission, so the API quota cannot be abused).
-No code? Paste your own free API key in the sidebar instead: a
-[Gemini key](https://aistudio.google.com/apikey) (recommended, watches the video) or a
-[Groq key](https://console.groq.com/keys). Your key is kept only for your browser session,
-is sent only to that provider, and never unlocks the app's own keys.
+No code? Paste your own API key in the sidebar instead: Gemini (free, recommended,
+watches the video), Groq (free), OpenAI, Anthropic Claude, or any OpenAI-compatible
+endpoint. Your key is kept only for your browser session, is sent only to that provider,
+and never unlocks the app's own keys.
 
 ## How it works
 
@@ -16,8 +16,10 @@ is sent only to that provider, and never unlocks the app's own keys.
 recording (+ optional Zoom .vtt)
  ├─ local (no AI): duration, dead-air detection, speaker/turn metrics from the VTT
  ├─ AI judge (pluggable):
- │    Gemini  – watches a 360p/1fps copy of the video + audio natively   (default)
- │    Groq    – Whisper ASR + vision model on sampled frames + text judge (fallback)
+ │    Gemini     – watches a compressed copy of the video + audio natively   (default)
+ │    Groq, OpenAI, Anthropic Claude, custom OpenAI-compatible endpoint –
+ │               speech-to-text (Groq/OpenAI Whisper, or the .vtt) + vision model on
+ │               sampled frames + text judge; Claude and custom endpoints need the .vtt
  │    → 1–5 score per rubric criterion, each with timestamped evidence (validated JSON)
  └─ deterministic scoring: weighted score → label, plus hard caps for setup defects
 ```
@@ -81,9 +83,19 @@ Docker Spaces or Cloud Run.
 
 ## Configuration
 
-All settings are environment variables (see `classq/config.py`): `DEFAULT_PROVIDER`,
-`GEMINI_MODEL`, `GROQ_JUDGE_MODEL`, `GROQ_VISION_MODEL`, `GROQ_ASR_MODEL`,
-`TRANSCRIPT_CHAR_BUDGET`, `SILENCE_MIN_SEC`, `MAX_UPLOAD_MB`, `ACCESS_CODE`.
+All settings are environment variables (see `classq/config.py`):
+
+| Provider | Key | Model settings |
+|---|---|---|
+| Gemini | `GEMINI_API_KEY` | `GEMINI_MODEL`, `GEMINI_FALLBACK_MODELS`, `GEMINI_VIDEO_FPS` |
+| Groq | `GROQ_API_KEY` | `GROQ_JUDGE_MODEL`, `GROQ_VISION_MODEL`, `GROQ_ASR_MODEL` |
+| OpenAI | `OPENAI_API_KEY` | `OPENAI_MODEL` (default `gpt-5-mini`), `OPENAI_ASR_MODEL` |
+| Anthropic | `ANTHROPIC_API_KEY` | `ANTHROPIC_MODEL` (default `claude-opus-5-5`), `ANTHROPIC_EFFORT` |
+| Custom | `CUSTOM_API_KEY` | `CUSTOM_BASE_URL`, `CUSTOM_MODEL`, `CUSTOM_ASR_MODEL`, `CUSTOM_JSON_MODE` |
+
+General: `DEFAULT_PROVIDER`, `FRAME_SAMPLES`, `TRANSCRIPT_CHAR_BUDGET`, `SILENCE_MIN_SEC`,
+`MAX_UPLOAD_MB`, `ACCESS_CODE`. Custom endpoints must be public `https://` URLs unless
+`ALLOW_PRIVATE_ENDPOINTS=true` (for a local Ollama; never enable it on a public host).
 
 ## Data handling
 
@@ -102,7 +114,7 @@ All settings are environment variables (see `classq/config.py`): `DEFAULT_PROVID
 | `classq/pipeline.py` | Orchestration |
 | `classq/rubric.py` | Criteria, weights, calibration anchors, prompts |
 | `classq/scoring.py` | Score → label, setup caps |
-| `classq/providers/` | `gemini_judge.py`, `groq_judge.py`, shared contract in `base.py` |
+| `classq/providers/` | `gemini_judge.py` (native video); `frames_judge.py` (ASR + frames + judge) with `openai_compat.py` / `anthropic_backend.py` backends; contract in `base.py` |
 | `classq/media.py` | ffmpeg: compression, silence detection, frames |
 | `classq/transcript.py` | VTT parsing, engagement metrics, budgeted rendering |
 | `classq/fetch.py` | Link download (Drive support, size cap, SSRF guard) |

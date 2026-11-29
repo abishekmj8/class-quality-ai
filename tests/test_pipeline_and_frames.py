@@ -3,7 +3,7 @@ from pathlib import Path
 from classq.media import AudioFacts
 from classq.pipeline import assess_recording
 from classq.providers.base import JudgeRequest
-from classq.providers.groq_judge import _FrameReport, aggregate_visual, count_av_complaints
+from classq.providers.frames_judge import FrameReport, aggregate_visual, count_av_complaints
 from classq.schemas import QualityLabel, Silence, VideoJudgeOutput
 from classq.transcript import Cue
 from tests.conftest import JudgeFactory, make_visual
@@ -60,7 +60,7 @@ def test_pipeline_without_vtt_passes_no_cues(tmp_path: Path, judge_output: Judge
     assert result.facts.transcript is None
 
 
-def _frame(index: int, **overrides: object) -> _FrameReport:
+def _frame(index: int, **overrides: object) -> FrameReport:
     base: dict[str, object] = {
         "index": index,
         "tutor_tile_visible": True,
@@ -69,7 +69,7 @@ def _frame(index: int, **overrides: object) -> _FrameReport:
         "branded_background": "present",
         "lighting": "good",
     }
-    return _FrameReport.model_validate(base | overrides)
+    return FrameReport.model_validate(base | overrides)
 
 
 def test_aggregate_visual_good_setup() -> None:

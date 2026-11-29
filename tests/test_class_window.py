@@ -5,7 +5,7 @@ from classq.pipeline import assess_recording
 from classq.schemas import Silence
 from classq.transcript import Cue, compute_metrics
 from tests.conftest import JudgeFactory
-from tests.test_pipeline_and_groq import FakeJudge
+from tests.test_pipeline_and_frames import FakeJudge
 from tests.test_transcript import SAMPLE_VTT
 
 PRE_CLASS = Silence(start=0.0, end=139.5)
