@@ -1,17 +1,10 @@
----
-title: Class Quality Assessor
-emoji: ♟️
-colorFrom: indigo
-colorTo: green
-sdk: docker
-app_port: 7860
-pinned: false
----
-
 # Class Quality Assessor
 
 Rates a recorded 8x8 online chess class as **Poor / Average / Good / Excellent** and
 explains the rating with timestamped, verifiable observations (with video thumbnails).
+
+**Live app:** https://class-quality-ai-gsmi5fqfgso9taipwbf6py.streamlit.app/
+(protected by an access code, shared with the submission, so the API quota cannot be abused).
 
 ## How it works
 
@@ -63,10 +56,24 @@ Results are cached in `eval_results/` (gitignored).
 pytest && ruff check .
 ```
 
-## Deploy (Hugging Face Spaces)
+## Deploy (Streamlit Community Cloud)
 
-Create a **Docker** Space, push this repo, and add `GEMINI_API_KEY` (and optionally
-`GROQ_API_KEY`, `ACCESS_CODE`) as Space secrets. The front matter above configures it.
+1. At https://share.streamlit.io, **Create app** from this repo: branch `main`,
+   main file `app.py`, Python 3.12.
+2. Under **Advanced settings -> Secrets**, add (top-level keys become env vars):
+
+   ```toml
+   GEMINI_API_KEY = "..."
+   ACCESS_CODE = "..."      # optional; gates the UI
+   # GROQ_API_KEY = "..."   # optional fallback provider
+   ```
+
+Free-tier notes: the app sleeps after inactivity (first load takes ~30 s), and memory
+is limited, so for very large recordings (300 MB+) prefer the **Link** tab, which
+streams the download to disk instead of holding the upload in memory.
+
+A `Dockerfile` (port 7860) is included for container hosts such as Hugging Face
+Docker Spaces or Cloud Run.
 
 ## Configuration
 
