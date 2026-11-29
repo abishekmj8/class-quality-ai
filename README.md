@@ -5,6 +5,10 @@ explains the rating with timestamped, verifiable observations (with video thumbn
 
 **Live app:** https://class-quality-ai-gsmi5fqfgso9taipwbf6py.streamlit.app/
 (protected by an access code, shared with the submission, so the API quota cannot be abused).
+No code? Paste your own free API key in the sidebar instead: a
+[Gemini key](https://aistudio.google.com/apikey) (recommended, watches the video) or a
+[Groq key](https://console.groq.com/keys). Your key is kept only for your browser session,
+is sent only to that provider, and never unlocks the app's own keys.
 
 ## How it works
 
